@@ -19,7 +19,18 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.hyperlink import Hyperlink
 
 WB_PATH = 'Eastern Suburbs - Sold Properties 2026.xlsx'
+# Sheets this automation must never read, write, create or reorder.
+# OFF_LIMITS matches a whole sheet name; OFF_LIMITS_PREFIXES matches any sheet
+# whose name starts with one of them, so "Price Extremes" and "Price Extremes
+# (values)" are both covered without having to list every future variant.
 OFF_LIMITS = {'suburb details', 'vacancy'}
+OFF_LIMITS_PREFIXES = ('price extremes',)
+
+
+def off_limits(name):
+    """True if `name` is a sheet the automation must leave completely alone."""
+    n = str(name).strip().lower()
+    return n in OFF_LIMITS or n.startswith(OFF_LIMITS_PREFIXES)
 MONTHS = ['January','February','March','April','May','June','July','August',
           'September','October','November','December']
 MIDX = {m.upper(): i+1 for i, m in enumerate(MONTHS)}
@@ -634,13 +645,68 @@ def write_changes(wb, model, plans, path, report):
     wb.save(path)
 
 
+def snapshot_protected(path):
+    """Record the tab order plus every cell of each off-limits sheet, so a run
+    can prove afterwards that it did not touch them."""
+    wb = openpyxl.load_workbook(path)
+    snap = {'order': list(wb.sheetnames), 'sheets': {}}
+    for name in wb.sheetnames:
+        if not off_limits(name):
+            continue
+        ws = wb[name]
+        snap['sheets'][name] = {
+            'cells': {c.coordinate: c.value for row in ws.iter_rows() for c in row
+                      if c.value is not None},
+            'merges': sorted(str(r) for r in ws.merged_cells.ranges),
+            'notes': sorted(c.coordinate for row in ws.iter_rows() for c in row
+                            if c.comment is not None),
+        }
+    wb.close()
+    return snap
+
+
+def verify_protected(path, snap, report=None):
+    """Compare the saved workbook against snapshot_protected(). Raises on any
+    difference. Guards the user's hand-built tabs (see CLAUDE.md)."""
+    wb = openpyxl.load_workbook(path)
+    problems = []
+    if list(wb.sheetnames) != snap['order']:
+        problems.append('tab order changed:\n  before: %s\n  after:  %s'
+                        % (snap['order'], list(wb.sheetnames)))
+    for name, before in snap['sheets'].items():
+        if name not in wb.sheetnames:
+            problems.append('protected sheet %r disappeared' % name)
+            continue
+        ws = wb[name]
+        now = {c.coordinate: c.value for row in ws.iter_rows() for c in row
+               if c.value is not None}
+        for coord in sorted(set(before['cells']) | set(now)):
+            if before['cells'].get(coord) != now.get(coord):
+                problems.append('%s!%s changed: %r -> %r'
+                                % (name, coord, before['cells'].get(coord), now.get(coord)))
+        if sorted(str(r) for r in ws.merged_cells.ranges) != before['merges']:
+            problems.append('%s merged ranges changed' % name)
+        if sorted(c.coordinate for row in ws.iter_rows() for c in row
+                  if c.comment is not None) != before['notes']:
+            problems.append('%s cell notes changed' % name)
+    wb.close()
+    checked = sorted(snap['sheets'])
+    if report is not None:
+        report['protected_sheets'] = checked
+        report['protected_sheets_ok'] = not problems
+    if problems:
+        raise SystemExit('PROTECTED SHEETS WERE MODIFIED -- do not commit this run:\n  '
+                         + '\n  '.join(problems[:20]))
+    return checked
+
+
 def create_sheet(wb, skey, target, report):
     """Add a missing '<Suburb> <TYPE>' sheet at the end, copying the header row
     and column widths from an existing sheet of the same type."""
     want_house = target.endswith(' HOUSE')
     donor = None
     for cand in wb.sheetnames:            # same type first, then anything
-        if cand.strip().lower() in OFF_LIMITS:
+        if off_limits(cand):
             continue
         k = sheet_key(cand)
         if k.endswith(' HOUSE') != want_house:
@@ -650,7 +716,7 @@ def create_sheet(wb, skey, target, report):
             donor = (cand, sh); break
     if donor is None:
         for cand in wb.sheetnames:
-            if cand.strip().lower() in OFF_LIMITS:
+            if off_limits(cand):
                 continue
             sh = Sheet(wb[cand])
             if sh.headers and sh.props:
@@ -692,11 +758,12 @@ def main():
     if '--type-map' in sys.argv:
         type_map = json.load(open(sys.argv[sys.argv.index('--type-map') + 1]))
 
+    protected = snapshot_protected(WB_PATH)
     wb = openpyxl.load_workbook(WB_PATH)
     sheets = OrderedDict()
     skey = {}
     for name in wb.sheetnames:
-        if name.strip().lower() in OFF_LIMITS:
+        if off_limits(name):
             continue
         skey[sheet_key(name)] = name
 
@@ -960,6 +1027,11 @@ def main():
     write_changes(wb, model, plans, WB_PATH, report)
     import build_summary          # imported here: it imports this module back
     build_summary.refresh(WB_PATH, report)
+    # Prove the off-limits tabs came through the save untouched before the run
+    # is allowed to report success. Raises if anything moved or changed.
+    checked = verify_protected(WB_PATH, protected, report)
+    print('protected sheets verified untouched: %s'
+          % (', '.join(checked) if checked else 'none present'))
     json.dump(report, open(rpt_path, 'w'), indent=1, default=str)
 
 

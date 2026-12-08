@@ -15,7 +15,7 @@ rather than guessing: it prints the unprocessed exports oldest first and exits
 Everything else in the root is tooling, not an export, even though it has no
 `processed-` prefix: `update_workbook.py`, `build_summary.py`,
 `find_export.py`, `clear_white_fill.py`, `move_rows.py`, `insert_row.py`,
-`CLAUDE.md`, `.gitignore`, `__pycache__/`.
+`test_protected_tabs.py`, `CLAUDE.md`, `.gitignore`, `__pycache__/`.
 
 Never delete an export. Rename it with a `processed-` prefix when done.
 
@@ -28,6 +28,7 @@ Never delete an export. Rename it with a `processed-` prefix when done.
 | `find_export.py` | Locates the unprocessed export(s). |
 | `clear_white_fill.py` | One-off: strips solid white fills that hide the gridlines. |
 | `move_rows.py`, `insert_row.py` | One-off corrections, kept as the audit trail of past fixes. |
+| `test_protected_tabs.py` | Regression test: proves a merge leaves the off-limits tabs and the tab order untouched. |
 
 Usage: `python3 update_workbook.py <export> --apply --report report.json`
 (omit `--apply` for a dry run).
@@ -39,13 +40,33 @@ Dependencies: `openpyxl` and `numbers-parser`. If missing, install with
 ## Sheets
 
 One sheet per suburb and type (`<Suburb> HOUSE` / `<Suburb> UNIT`; naming is
-inconsistent, e.g. `Maroubra - HOUSE`), plus `Summary` last. Rows sit in month
+inconsistent, e.g. `Maroubra - HOUSE`), then `Summary`, then the user's own
+tabs. Rows sit in month
 blocks whose header is recognised by its green `#93C47D` fill, not its text:
 eight sheets carry a count-less `August`, and `Woollahra HOUSE` row 2 reads
 `Januray (1)`. Both are real headers -- leave the text alone.
 
-`Suburb Details` and `Vacancy` are off limits: never read, write or create
-them. Neither has ever existed here.
+### Off-limits sheets
+
+Never read, write, create, reorder or rename these:
+
+- **`Price Extremes`** and **`Price Extremes (values)`** -- hand-built by the
+  user in Dec 2026 and maintained by hand. They sit after `Summary` and hold
+  input cells (blue on yellow), formulas, notes, conditional formatting and
+  data validation. The automation has no business in them: leave them
+  completely alone, including their position in the tab order.
+- **`Suburb Details`** and **`Vacancy`** -- neither has ever existed here. Do
+  not create them, and do not treat their absence as a problem to fix.
+
+This is enforced in code, not just documented: `update_workbook.off_limits()`
+matches those exact names plus any sheet whose name starts with
+`price extremes`, so a future `Price Extremes 2027` is covered too. Add new
+protected tabs there rather than relying on this file being read.
+`python3 test_protected_tabs.py` is the regression test for it.
+
+`Summary` is rebuilt in place at its original tab index. It used to be deleted
+and re-created, which always re-appended it at the end and dragged it past the
+user's tabs -- do not reintroduce that.
 
 ## Things that have bitten before
 

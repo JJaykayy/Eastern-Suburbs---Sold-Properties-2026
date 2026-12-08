@@ -21,6 +21,11 @@ import update_workbook as U
 
 SHEET = 'Summary'
 OFF_LIMITS = U.OFF_LIMITS | {SHEET.lower()}
+
+
+def off_limits(name):
+    """Off limits for the updater, plus the Summary tab this script rebuilds."""
+    return U.off_limits(name) or str(name).strip().lower() == SHEET.lower()
 GREEN = U.GREEN
 MONEY = U.MONEY
 FONT = 'Arial'
@@ -40,7 +45,7 @@ def collect(wb):
     """Every property row in the workbook, with suburb / type / month / price."""
     out = []
     for name in wb.sheetnames:
-        if name.strip().lower() in OFF_LIMITS:
+        if off_limits(name):
             continue
         ws = wb[name]
         sh = U.Sheet(ws)
@@ -133,9 +138,14 @@ def build(wb, report=None, today=None):
     last_m = [r for r in rows if r['month'] == prev] if prev else []
     priced_this = [r for r in this_m if r['price']]
 
+    # Rebuild Summary in place. It used to be removed and re-created, which
+    # always appended it at the end -- that silently dragged it past any tab
+    # the user keeps after it (e.g. "Price Extremes"). Remember where it was
+    # and put it back there.
+    was_at = wb.sheetnames.index(SHEET) if SHEET in wb.sheetnames else None
     if SHEET in wb.sheetnames:
         wb.remove(wb[SHEET])
-    ws = wb.create_sheet(SHEET)            # always lands at the end
+    ws = wb.create_sheet(SHEET) if was_at is None else wb.create_sheet(SHEET, was_at)
     for i, w in enumerate(WIDTHS, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
